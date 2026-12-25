@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>日経平均 AI予測ダッシュボード</title>
+  <script src="https://jsdelivr.net"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
+      --bull: #10b981; --bear: #ef4444; --neutral: #f59e0b; --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg); color: var(--text); line-height: 1.6; padding: 16px;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 8px; }
+    h1 { font-size: 1.35rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .badge { font-size: 0.75rem; background: #334155; color: var(--accent); padding: 3px 8px; border-radius: 999px; }
+    .updated { font-size: 0.8rem; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .card { background: var(--card); border-radius: 12px; padding: 20px; border: 1px solid #334155; }
+    .card-title { font-size: 0.85rem; color: var(--muted); margin-bottom: 8px; font-weight: 600; }
+    .prob-value { font-size: 2.6rem; font-weight: 800; line-height: 1.1; }
+    .signal-tag { display: inline-block; margin-top: 8px; padding: 4px 10px; border-radius: 6px; font-size: 0.8rem; font-weight: 700; }
+    .bull { color: var(--bull); } .bg-bull { background: rgba(16, 185, 129, 0.15); color: var(--bull); }
+    .bear { color: var(--bear); } .bg-bear { background: rgba(239, 68, 68, 0.15); color: var(--bear); }
+    .neutral { color: var(--neutral); } .bg-neutral { background: rgba(245, 158, 11, 0.15); color: var(--neutral); }
+    .range-box { font-size: 1.45rem; font-weight: 700; margin: 8px 0; }
+    .sub-info { font-size: 0.85rem; color: var(--muted); }
+    .ai-comment { background: #0f172a; border-left: 3px solid var(--accent); padding: 12px 14px; border-radius: 6px; font-size: 0.92rem; margin-top: 10px; }
+    .factor-list { list-style: none; margin-top: 8px; }
+    .factor-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #334155; font-size: 0.9rem; }
+    .factor-item:last-child { border-bottom: none; }
+    .chart-wrapper { position: relative; height: 260px; width: 100%; margin-top: 12px; }
+    footer { text-align: center; font-size: 0.75rem; color: var(--muted); margin-top: 24px; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>日経平均 AI予測ダッシュボード <span class="badge">LightGBM + Gemini</span></h1>
+    <div class="updated" id="updated-at">データ読込中...</div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="card-title">翌営業日の上昇確率</div>
+      <div class="prob-value" id="up-prob">--.-%</div>
+      <div id="signal-badge" class="signal-tag bg-neutral">判定中</div>
+      <div class="sub-info" style="margin-top: 10px;">
+        直近バックテスト的中率: <strong id="acc-all">--%</strong><br>
+        高確信日（60%以上/40%以下）: <strong id="acc-high">--%</strong>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">翌営業日の予想レンジめど（ATR算出）</div>
+      <div class="range-box" id="price-range">--,--- 〜 --,--- 円</div>
+      <div class="sub-info">基準日（<span id="base-date">----</span>）終値: <strong id="latest-close">--,---</strong> 円</div>
+      <div class="ai-comment" id="ai-comment">AI解説を読み込んでいます...</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="card-title">AIが重視した予測根拠 トップ5（最新値）</div>
+      <ul class="factor-list" id="factor-list"></ul>
+    </div>
+
+    <div class="card">
+      <div class="card-title">直近30営業日の日経平均推移とAI上昇確率</div>
+      <div class="chart-wrapper">
+        <canvas id="historyChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    ※本ツールは過去データに基づく統計的シミュレーションであり、将来の投資成果を保証するものではありません。
+  </footer>
+</div>
+
+<script>
+async function loadDashboard() {
+  try {
+    const res = await fetch('./prediction.json?t=' + Date.now());
+    const data = await res.json();
+
+    document.getElementById('updated-at').textContent = `最終更新: ${data.updated_at}`;
+    document.getElementById('base-date').textContent = data.base_date;
+    document.getElementById('latest-close').textContent = data.latest_close.toLocaleString();
+
+    const prob = data.prediction.up_probability;
+    const probEl = document.getElementById('up-prob');
+    const badgeEl = document.getElementById('signal-badge');
+    probEl.textContent = `${prob.toFixed(1)}%`;
+
+    if (data.prediction.signal === 'BULL') {
+      probEl.className = 'prob-value bull'; badgeEl.className = 'signal-tag bg-bull'; badgeEl.textContent = '強気シグナル（上昇優位）';
+    } else if (data.prediction.signal === 'BEAR') {
+      probEl.className = 'prob-value bear'; badgeEl.className = 'signal-tag bg-bear'; badgeEl.textContent = '弱気シグナル（下落警戒）';
+    } else {
+      probEl.className = 'prob-value neutral'; badgeEl.className = 'signal-tag bg-neutral'; badgeEl.textContent = '中立シグナル（様子見・方向感模索）';
+    }
+
+    document.getElementById('acc-all').textContent = `${data.metrics.overall_accuracy}%`;
+    document.getElementById('acc-high').textContent = `${data.metrics.high_conf_accuracy}%`;
+    document.getElementById('price-range').textContent =
+      `${data.prediction.range_low.toLocaleString()} 〜 ${data.prediction.range_high.toLocaleString()} 円`;
+    document.getElementById('ai-comment').textContent = data.prediction.ai_comment;
+
+    const listEl = document.getElementById('factor-list');
+    listEl.innerHTML = '';
+    data.top_factors.forEach(f => {
+      const sign = f.value_pct > 0 ? '+' : '';
+      const colorClass = f.value_pct > 0 ? 'bull' : (f.value_pct < 0 ? 'bear' : '');
+      const unit = f.key.includes('RSI') || f.key.includes('BB') ? '' : '%';
+      const li = document.createElement('li');
+      li.className = 'factor-item';
+      li.innerHTML = `<span>${f.label}</span><strong class="${colorClass}">${sign}${f.value_pct}${unit}</strong>`;
+      listEl.appendChild(li);
+    });
+
+    const ctx = document.getElementById('historyChart').getContext('2d');
+    new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: data.history.map(h => h.date),
+        datasets: [
+          {
+            label: '日経平均終値 (円)',
+            data: data.history.map(h => h.close),
+            borderColor: '#38bdf8',
+            backgroundColor: 'rgba(56, 189, 248, 0.1)',
+            yAxisID: 'y',
+            tension: 0.3,
+            fill: true
+          },
+          {
+            label: 'AI上昇確率 (%)',
+            data: data.history.map(h => h.prob),
+            borderColor: '#10b981',
+            borderDash:,
+            yAxisID: 'y1',
+            tension: 0.3,
+            pointRadius: 2
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } },
+        scales: {
+          x: { ticks: { color: '#94a3b8', maxTicksLimit: 8 }, grid: { color: '#334155' } },
+          y: { position: 'left', ticks: { color: '#38bdf8' }, grid: { color: '#334155' } },
+          y1: { position: 'right', min: 0, max: 100, ticks: { color: '#10b981' }, grid: { drawOnChartArea: false } }
+        }
+      }
+    });
+  } catch (err) {
+    document.getElementById('ai-comment').textContent = 'データ更新待ちです。GitHub Actionsを実行してください。';
+  }
+}
+loadDashboard();
+</script>
+</body>
+</html>
